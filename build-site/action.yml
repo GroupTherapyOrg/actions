@@ -1,0 +1,68 @@
+name: "GroupTherapy Build Therapy Site"
+description: "Build a Therapy.jl static site with persistent @island WASM compilation cache and optional Tailwind/DaisyUI CSS."
+
+inputs:
+  project:
+    description: "Julia project directory for the Therapy app"
+    required: false
+    default: "docs"
+  app:
+    description: "Path to the Therapy app entrypoint (e.g. docs/app.jl)"
+    required: false
+    default: "docs/app.jl"
+  output-dir:
+    description: "Expected static site output directory"
+    required: false
+    default: "docs/dist"
+  cache-dir:
+    description: "Content-addressed Therapy island compilation cache directory"
+    required: false
+    default: ".therapy-cache"
+  use-cache:
+    description: "Enable incremental @island WASM cache (set 'false' to force clean compile)"
+    required: false
+    default: "true"
+  npm-dir:
+    description: "Optional directory containing package.json with an `npm run css` script (e.g. docs)"
+    required: false
+    default: ""
+  optimize:
+    description: "Julia --optimize level for the build process"
+    required: false
+    default: "3"
+
+runs:
+  using: "composite"
+  steps:
+    - id: therapy-cache
+      if: ${{ inputs.use-cache == 'true' }}
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ inputs.cache-dir }}
+        key: gt-therapy-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          gt-therapy-cache-v1-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Build CSS assets (optional Tailwind/DaisyUI)
+      if: ${{ inputs.npm-dir != '' }}
+      shell: bash
+      working-directory: ${{ inputs.npm-dir }}
+      run: |
+        if [[ -f package-lock.json ]]; then
+          npm ci
+        else
+          npm install
+        fi
+        npm run css
+
+    - name: Build Therapy.jl site
+      shell: bash
+      env:
+        GT_PROJECT: ${{ inputs.project }}
+        GT_APP: ${{ inputs.app }}
+        GT_OUTPUT_DIR: ${{ inputs.output-dir }}
+        GT_OPTIMIZE: ${{ inputs.optimize }}
+        THERAPY_CACHE_DIR: ${{ inputs.use-cache == 'true' && inputs.cache-dir || '' }}
+        THERAPY_CACHE: ${{ inputs.use-cache == 'true' && '1' || '0' }}
+      run: |
+        julia --startup-file=no "${{ github.action_path }}/../scripts/build_site.jl"

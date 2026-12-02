@@ -1,0 +1,100 @@
+name: "GroupTherapy Export Notebooks"
+description: "Content-addressed, zero-Python Snapshot.jl notebook exporter with automatic cache invalidation and step summary."
+
+inputs:
+  project:
+    description: "Julia project directory containing Snapshot.jl"
+    required: false
+    default: "."
+  jobs-script:
+    description: "Optional Julia script defining notebook_jobs() -> Vector{Tuple{String,String}}"
+    required: false
+    default: ""
+  notebooks:
+    description: "Notebook file, directory, or comma-separated list (used when jobs-script is empty)"
+    required: false
+    default: ""
+  output-dir:
+    description: "Directory where exported HTML, fragments, islands, and index.json are written"
+    required: false
+    default: "docs/notebooks-static"
+  cache-dir:
+    description: "Content-addressed Snapshot export cache directory persisted across CI runs"
+    required: false
+    default: ".snapshot-cache"
+  use-cache:
+    description: "Enable content-addressed notebook export caching (set 'false' to force full rebuild)"
+    required: false
+    default: "true"
+  fragment:
+    description: "Also emit <slug>.fragment.html for inline embedding in Therapy.jl apps"
+    required: false
+    default: "true"
+  fragment-dependencies:
+    description: "Fragment dependency mode: 'host' or 'inline'"
+    required: false
+    default: "host"
+  assets-base:
+    description: "Asset URL prefix placeholder embedded in fragments"
+    required: false
+    default: "__PI_ASSETS_BASE__"
+  single-file:
+    description: "Emit portable single-file HTML exports (mutually exclusive with fragment=true)"
+    required: false
+    default: "false"
+  optimize:
+    description: "WasmTarget optimize level: 'size' (:Os), 'speed' (:O3), 'false' (off)"
+    required: false
+    default: "size"
+  verify:
+    description: "Run Node 24 verification and differential oracle on every island"
+    required: false
+    default: "true"
+  oracle-samples:
+    description: "Number of differential oracle samples per bond group"
+    required: false
+    default: "5"
+  pattern:
+    description: "Optional notebook slug filter (for matrix parallelism)"
+    required: false
+    default: ""
+  coverage-gate:
+    description: "Optional pure-Julia coverage verification script run after full export"
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - id: nb-cache
+      if: ${{ inputs.use-cache == 'true' }}
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ inputs.cache-dir }}
+        # Snapshot computes exact content-addressed keys internally (including
+        # Julia version, Snapshot src/assets, WasmTarget, and notebook source),
+        # so the Actions cache key only needs a rolling prefix to maximize reuse!
+        key: gt-snap-export-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          gt-snap-export-v1-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Export Pluto notebooks via Snapshot.jl
+      shell: bash
+      env:
+        GT_OUTPUT_DIR: ${{ inputs.output-dir }}
+        GT_CACHE_DIR: ${{ inputs.cache-dir }}
+        GT_USE_CACHE: ${{ inputs.use-cache }}
+        GT_JOBS_SCRIPT: ${{ inputs.jobs-script }}
+        GT_NOTEBOOKS: ${{ inputs.notebooks }}
+        GT_PATTERN: ${{ inputs.pattern }}
+        GT_FRAGMENT: ${{ inputs.fragment }}
+        GT_FRAGMENT_DEPS: ${{ inputs.fragment-dependencies }}
+        GT_ASSETS_BASE: ${{ inputs.assets-base }}
+        GT_SINGLE_FILE: ${{ inputs.single-file }}
+        GT_OPTIMIZE: ${{ inputs.optimize }}
+        GT_VERIFY: ${{ inputs.verify }}
+        GT_ORACLE_SAMPLES: ${{ inputs.oracle-samples }}
+        GT_COVERAGE_GATE: ${{ inputs.coverage-gate }}
+      run: |
+        julia --startup-file=no --project="${{ inputs.project }}" --optimize=3 \
+          "${{ github.action_path }}/../scripts/export_notebooks.jl"

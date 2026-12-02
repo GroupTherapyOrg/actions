@@ -1,0 +1,81 @@
+name: "GroupTherapy Changed Scope"
+description: "Conservative, never-brittle git-diff scope detector for skipping redundant CI work on docs-only or notebook-only PRs."
+
+inputs:
+  base-ref:
+    description: "Base commit SHA or ref to diff against (defaults to PR base SHA or push before SHA)"
+    required: false
+    default: ""
+  force:
+    description: "Force run-all=true regardless of diff"
+    required: false
+    default: "false"
+  src-globs:
+    description: "Comma-separated globs treated as engine/source changes"
+    required: false
+    default: "src/**,assets/**,Project.toml,Manifest.toml"
+  docs-globs:
+    description: "Comma-separated globs treated as docs changes"
+    required: false
+    default: "docs/**,README.md"
+  test-globs:
+    description: "Comma-separated globs treated as test changes"
+    required: false
+    default: "test/**"
+  notebook-globs:
+    description: "Comma-separated globs treated as Pluto notebook changes"
+    required: false
+    default: "test/notebooks/**/*.jl,notebooks/**/*.jl"
+
+outputs:
+  run-all:
+    description: "true when full suite should run"
+    value: ${{ steps.scope.outputs.run-all }}
+  src-changed:
+    description: "true when source/assets changed"
+    value: ${{ steps.scope.outputs.src-changed }}
+  docs-changed:
+    description: "true when docs changed"
+    value: ${{ steps.scope.outputs.docs-changed }}
+  tests-changed:
+    description: "true when tests changed"
+    value: ${{ steps.scope.outputs.tests-changed }}
+  notebooks-changed:
+    description: "true when notebooks changed"
+    value: ${{ steps.scope.outputs.notebooks-changed }}
+  run-tests:
+    description: "true when Julia unit tests should run"
+    value: ${{ steps.scope.outputs.run-tests }}
+  run-e2e:
+    description: "true when browser E2E tests should run"
+    value: ${{ steps.scope.outputs.run-e2e }}
+  run-docs:
+    description: "true when docs site build should run"
+    value: ${{ steps.scope.outputs.run-docs }}
+  run-notebooks:
+    description: "true when notebook exports should run"
+    value: ${{ steps.scope.outputs.run-notebooks }}
+  changed-notebooks-json:
+    description: "JSON array of changed notebook paths"
+    value: ${{ steps.scope.outputs.changed-notebooks-json }}
+
+runs:
+  using: "composite"
+  steps:
+    - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9 # v2
+      if: ${{ runner.os != '' }}
+      with:
+        version: "1.12"
+
+    - id: scope
+      shell: bash
+      env:
+        GT_BASE_REF: ${{ inputs.base-ref || github.event.pull_request.base.sha || github.event.before }}
+        GT_FORCE: ${{ inputs.force }}
+        GT_COMMIT_MESSAGE: ${{ github.event.head_commit.message || github.event.pull_request.title }}
+        GT_SRC_GLOBS: ${{ inputs.src-globs }}
+        GT_DOCS_GLOBS: ${{ inputs.docs-globs }}
+        GT_TEST_GLOBS: ${{ inputs.test-globs }}
+        GT_NOTEBOOK_GLOBS: ${{ inputs.notebook-globs }}
+      run: |
+        julia --startup-file=no "${{ github.action_path }}/../scripts/changed_scope.jl"

@@ -1,0 +1,34 @@
+name: "GroupTherapy Upload Pages Artifact"
+description: "SHA-pinned GitHub Pages artifact packager (no mutable third-party action tags)."
+
+inputs:
+  path:
+    description: "Directory containing built static site (e.g. docs/dist)"
+    required: false
+    default: "docs/dist"
+  retention-days:
+    description: "Artifact retention in days"
+    required: false
+    default: "1"
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/configure-pages@1f0c5cde4bc74cd7e1254d0cb4de8d49e9068c7d # v4
+
+    - name: Archive GitHub Pages artifact
+      shell: bash
+      run: |
+        tar --dereference --hard-dereference \
+          --directory "${{ inputs.path }}" \
+          -cvf "$RUNNER_TEMP/artifact.tar" \
+          --exclude=.git \
+          --exclude=.github \
+          .
+
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: github-pages
+        path: ${{ runner.temp }}/artifact.tar
+        retention-days: ${{ inputs.retention-days }}
+        if-no-files-found: error

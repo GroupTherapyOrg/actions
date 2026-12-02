@@ -1,0 +1,136 @@
+name: "GroupTherapy Setup"
+description: "Fast, cached Julia + depot + optional Node/Playwright bootstrap with automatic self-healing registry fallback."
+
+inputs:
+  julia-version:
+    description: "Julia version passed to julia-actions/setup-julia"
+    required: false
+    default: "1.12"
+  project:
+    description: "Julia project directory to instantiate"
+    required: false
+    default: "."
+  instantiate:
+    description: "Run Pkg.instantiate() for the project"
+    required: false
+    default: "true"
+  precompile:
+    description: "Run Pkg.precompile() after instantiation"
+    required: false
+    default: "true"
+  fresh-registry:
+    description: "Force a registry update before resolving (default: auto-fallback on miss only)"
+    required: false
+    default: "false"
+  require-packages:
+    description: "Optional comma-separated minimum version checks (e.g. WasmTarget>=0.7.0,Therapy>=0.4.0)"
+    required: false
+    default: ""
+  cache-key-extra:
+    description: "Optional extra string appended to the depot cache key"
+    required: false
+    default: ""
+  node-version:
+    description: "Node.js version to install (empty skips Node unless playwright is requested)"
+    required: false
+    default: ""
+  playwright:
+    description: "Space-separated Playwright browsers to install & cache (e.g. 'chromium' or 'chromium firefox')"
+    required: false
+    default: ""
+  playwright-version:
+    description: "Playwright npm version to install when playwright input is non-empty"
+    required: false
+    default: "1.59.1"
+
+outputs:
+  julia-version:
+    description: "Resolved Julia version string"
+    value: ${{ steps.julia.outputs.julia-version }}
+  depot-cache-hit:
+    description: "Whether the exact Julia depot cache key hit"
+    value: ${{ steps.depot-cache.outputs.cache-hit }}
+  playwright-cache-hit:
+    description: "Whether the Playwright browser binary cache hit"
+    value: ${{ steps.pw-cache.outputs.cache-hit }}
+
+runs:
+  using: "composite"
+  steps:
+    - id: julia
+      uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9 # v2
+      with:
+        version: ${{ inputs.julia-version }}
+
+    - id: paths
+      shell: bash
+      run: |
+        if [[ "${{ runner.os }}" == "Windows" ]]; then
+          echo "depot=$USERPROFILE/.julia" >> "$GITHUB_OUTPUT"
+          echo "pw_cache=$LOCALAPPDATA/ms-playwright" >> "$GITHUB_OUTPUT"
+        elif [[ "${{ runner.os }}" == "macOS" ]]; then
+          echo "depot=$HOME/.julia" >> "$GITHUB_OUTPUT"
+          echo "pw_cache=$HOME/Library/Caches/ms-playwright" >> "$GITHUB_OUTPUT"
+        else
+          echo "depot=$HOME/.julia" >> "$GITHUB_OUTPUT"
+          echo "pw_cache=$HOME/.cache/ms-playwright" >> "$GITHUB_OUTPUT"
+        fi
+
+    # Two-tier depot cache: exact project+manifest hit, with warm prefix fallback
+    # so General registry, artifacts, and unchanged precompile caches survive bumps.
+    - id: depot-cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          ${{ steps.paths.outputs.depot }}/artifacts
+          ${{ steps.paths.outputs.depot }}/compiled
+          ${{ steps.paths.outputs.depot }}/packages
+          ${{ steps.paths.outputs.depot }}/registries
+          ${{ steps.paths.outputs.depot }}/scratchspaces
+        key: gt-depot-v1-${{ runner.os }}-${{ runner.arch }}-jl${{ steps.julia.outputs.julia-version }}-${{ hashFiles(format('{0}/Project.toml', inputs.project), format('{0}/Manifest.toml', inputs.project)) }}-${{ inputs.cache-key-extra }}
+        restore-keys: |
+          gt-depot-v1-${{ runner.os }}-${{ runner.arch }}-jl${{ steps.julia.outputs.julia-version }}-
+
+    - name: Instantiate Julia project (fast PkgServer with self-healing fallback)
+      if: ${{ inputs.instantiate == 'true' }}
+      shell: bash
+      env:
+        GT_PRECOMPILE: ${{ inputs.precompile }}
+        GT_FRESH_REGISTRY: ${{ inputs.fresh-registry }}
+        GT_REQUIRE_PACKAGES: ${{ inputs.require-packages }}
+        GT_DEPOT_CACHE_HIT: ${{ steps.depot-cache.outputs.cache-hit }}
+      run: |
+        julia --startup-file=no "${{ github.action_path }}/../scripts/instantiate_env.jl" "${{ inputs.project }}"
+
+    - name: Setup Node.js
+      if: ${{ inputs.node-version != '' || inputs.playwright != '' }}
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: ${{ inputs.node-version != '' && inputs.node-version || '24' }}
+
+    - id: pw-cache
+      if: ${{ inputs.playwright != '' }}
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ steps.paths.outputs.pw_cache }}
+        key: gt-pw-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.playwright-version }}-${{ inputs.playwright }}
+
+    - name: Install Playwright browsers (cached)
+      if: ${{ inputs.playwright != '' }}
+      shell: bash
+      run: |
+        if [[ ! -d node_modules/playwright ]]; then
+          npm install --no-save "playwright@${{ inputs.playwright-version }}"
+        fi
+        if [[ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]]; then
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            npx playwright install --with-deps ${{ inputs.playwright }}
+          else
+            npx playwright install ${{ inputs.playwright }}
+          fi
+        else
+          echo "[grouptherapy/setup] Playwright browsers restored from cache (${{ inputs.playwright }})"
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            npx playwright install-deps ${{ inputs.playwright }}
+          fi
+        fi
