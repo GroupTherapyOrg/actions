@@ -41,7 +41,7 @@ inputs:
   playwright-version:
     description: "Playwright npm version to install when playwright input is non-empty"
     required: false
-    default: "1.59.1"
+    default: "1.65.2"
 
 outputs:
   julia-version:
