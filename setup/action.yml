@@ -106,7 +106,7 @@ runs:
       if: ${{ inputs.node-version != '' || inputs.playwright != '' }}
       uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
-        node-version: ${{ inputs.node-version != '' && inputs.node-version || '24' }}
+        node-version: ${{ inputs.node-version != '' && inputs.node-version || '26' }}
 
     - id: pw-cache
       if: ${{ inputs.playwright != '' }}
