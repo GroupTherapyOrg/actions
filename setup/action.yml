@@ -68,6 +68,14 @@ runs:
         if [[ "${{ runner.os }}" == "Windows" ]]; then
           echo "depot=$USERPROFILE/.julia" >> "$GITHUB_OUTPUT"
           echo "pw_cache=$LOCALAPPDATA/ms-playwright" >> "$GITHUB_OUTPUT"
+          # Binaryen_jll on Windows ships libbinaryen.dll (MinGW); its static
+          # ThreadPool destructor calls std::thread::join() during DLL_PROCESS_DETACH
+          # under the OS loader lock, deadlocking wasm-opt.exe on exit whenever >1
+          # worker thread is spawned. BINARYEN_CORES=1 keeps wasm-opt single-threaded.
+          # Never export an empty value on Linux/macOS (Binaryen calls std::stoi).
+          if [[ -z "${BINARYEN_CORES:-}" ]]; then
+            echo "BINARYEN_CORES=1" >> "$GITHUB_ENV"
+          fi
         elif [[ "${{ runner.os }}" == "macOS" ]]; then
           echo "depot=$HOME/.julia" >> "$GITHUB_OUTPUT"
           echo "pw_cache=$HOME/Library/Caches/ms-playwright" >> "$GITHUB_OUTPUT"
