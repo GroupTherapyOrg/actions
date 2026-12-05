@@ -62,11 +62,6 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9 # v2
-      if: ${{ runner.os != '' }}
-      with:
-        version: "1.12"
-
     - id: scope
       shell: bash
       env:
@@ -78,4 +73,4 @@ runs:
         GT_TEST_GLOBS: ${{ inputs.test-globs }}
         GT_NOTEBOOK_GLOBS: ${{ inputs.notebook-globs }}
       run: |
-        julia --startup-file=no "${{ github.action_path }}/../scripts/changed_scope.jl"
+        bash "${{ github.action_path }}/../scripts/changed_scope.sh"

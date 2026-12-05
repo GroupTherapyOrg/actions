@@ -42,6 +42,22 @@ function _frontmatter_field(src::String, key::String)
     m === nothing ? nothing : String(m.captures[1])
 end
 
+const PLUTO_MAGIC = "### A Pluto.jl notebook ###"
+
+function _is_pluto_notebook(path::AbstractString)::Bool
+    endswith(path, ".jl") || return false
+    isfile(path) || return false
+    try
+        open(path, "r") do io
+            eof(io) && return false
+            line = lstrip(readline(io), '\ufeff')
+            return startswith(strip(line), PLUTO_MAGIC)
+        end
+    catch
+        return false
+    end
+end
+
 function _discover_jobs()::Vector{Tuple{String,String}}
     if !isempty(JOBS_SCRIPT) && isfile(JOBS_SCRIPT)
         mod = Module(:GTJobs)
@@ -51,20 +67,45 @@ function _discover_jobs()::Vector{Tuple{String,String}}
     isempty(NOTEBOOKS_ARG) && error(
         "No notebooks specified: set either `jobs-script` or `notebooks` input.")
     jobs = Tuple{String,String}[]
+    seen_slugs = Set{String}()
+    function _unique_slug(base::String)::String
+        slug = base
+        n = 2
+        while slug in seen_slugs
+            slug = "$(base)_$(n)"
+            n += 1
+        end
+        push!(seen_slugs, slug)
+        return slug
+    end
     for raw in split(NOTEBOOKS_ARG, ',')
         p = strip(raw)
         isempty(p) && continue
         if isdir(p)
-            for fn in sort(readdir(p))
-                endswith(fn, ".jl") || continue
-                occursin("backup", fn) && continue
-                full = joinpath(p, fn)
-                slug = replace(splitext(fn)[1], " " => "_")
-                push!(jobs, (full, slug))
+            p_norm = rstrip(p, ['/', '\\'])
+            isempty(p_norm) && (p_norm = p)
+            found = String[]
+            for (root, dirs, files) in walkdir(p_norm)
+                filter!(d -> !startswith(d, ".") && d != "node_modules", dirs)
+                sort!(dirs)
+                for fn in sort(files)
+                    endswith(fn, ".jl") || continue
+                    startswith(fn, ".") && continue
+                    occursin("backup", fn) && continue
+                    full = joinpath(root, fn)
+                    _is_pluto_notebook(full) || continue
+                    push!(found, full)
+                end
+            end
+            for full in sort!(found)
+                rel = relpath(full, p_norm)
+                base_slug = replace(splitext(rel)[1], r"[/\\ ]+" => "_")
+                push!(jobs, (full, _unique_slug(base_slug)))
             end
         elseif isfile(p)
-            slug = replace(splitext(basename(p))[1], " " => "_")
-            push!(jobs, (p, slug))
+            _is_pluto_notebook(p) || continue
+            base_slug = replace(splitext(basename(p))[1], " " => "_")
+            push!(jobs, (p, _unique_slug(base_slug)))
         else
             error("Notebook path not found: $(p)")
         end
@@ -104,6 +145,7 @@ function main()
     USE_CACHE && mkpath(CACHE_DIR)
     
     all_jobs = _discover_jobs()
+    isempty(all_jobs) && error("No Pluto notebooks found for jobs-script=$(repr(JOBS_SCRIPT)) notebooks=$(repr(NOTEBOOKS_ARG))")
     jobs = isempty(PATTERN) ? all_jobs : filter(j -> occursin(PATTERN, j[2] * ".jl") || j[2] == PATTERN, all_jobs)
     isempty(jobs) && error("No notebooks matched pattern=$(repr(PATTERN))")
     
@@ -156,6 +198,7 @@ function main()
                 export_notebook(
                     staged_path;
                     output_dir=OUT_DIR,
+                    therapy=true,
                     theme_picker=false,
                     fragment=FRAGMENT,
                     fragment_dependencies=FRAG_DEPS,
@@ -187,7 +230,13 @@ function main()
             entry["cells_fallback"] = c.cells_fallback
             entry["cells_total"] = c.cells_total
             entry["wasm_kb"] = c.wasm_kb
-            entry["status"] = c.islands > 0 ? "interactive" : "static"
+            entry["status"] = if c.cells_fallback > 0 && c.cells_interactive > 0
+                "limited"
+            elseif c.islands > 0 || c.cells_interactive > 0
+                "interactive"
+            else
+                "static"
+            end
             push!(rows, (; slug, status=entry["status"], ci=c.cells_interactive,
                 ct=c.cells_total, cf=c.cells_fallback, wasm_kb=c.wasm_kb,
                 cache=cache_hit ? "hit" : "miss", elapsed))

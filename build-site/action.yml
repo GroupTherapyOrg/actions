@@ -34,13 +34,38 @@ inputs:
 runs:
   using: "composite"
   steps:
+    - id: cache-key
+      if: ${{ inputs.use-cache == 'true' }}
+      shell: bash
+      env:
+        GT_PROJECT: ${{ inputs.project }}
+        GT_APP: ${{ inputs.app }}
+        GT_OPTIMIZE: ${{ inputs.optimize }}
+        GT_CACHE_DIR: ${{ inputs.cache-dir }}
+      run: |
+        jl_ver=$(julia --version 2>/dev/null | tr -d '\r' | awk '{print $3}')
+        [[ -z "$jl_ver" ]] && jl_ver="unknown"
+        opts="${jl_ver}|${GT_PROJECT}|${GT_APP}|${GT_OPTIMIZE}|${GT_CACHE_DIR}"
+        if command -v sha256sum >/dev/null 2>&1; then
+          opts_hash=$(printf '%s' "$opts" | sha256sum | cut -c1-16)
+        elif command -v shasum >/dev/null 2>&1; then
+          opts_hash=$(printf '%s' "$opts" | shasum -a 256 | cut -c1-16)
+        else
+          opts_hash=$(printf '%s' "$opts" | cksum | awk '{print $1}')
+        fi
+        echo "jl_ver=${jl_ver}" >> "$GITHUB_OUTPUT"
+        echo "opts_hash=${opts_hash}" >> "$GITHUB_OUTPUT"
+
     - id: therapy-cache
       if: ${{ inputs.use-cache == 'true' }}
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ${{ inputs.cache-dir }}
-        key: gt-therapy-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+        key: gt-therapy-cache-v2-${{ runner.os }}-${{ runner.arch }}-jl${{ steps.cache-key.outputs.jl_ver }}-${{ steps.cache-key.outputs.opts_hash }}-${{ hashFiles('**/*.jl', '**/Project.toml', '**/Manifest*.toml') }}
         restore-keys: |
+          gt-therapy-cache-v2-${{ runner.os }}-${{ runner.arch }}-jl${{ steps.cache-key.outputs.jl_ver }}-${{ steps.cache-key.outputs.opts_hash }}-
+          gt-therapy-cache-v2-${{ runner.os }}-${{ runner.arch }}-jl${{ steps.cache-key.outputs.jl_ver }}-
+          gt-therapy-cache-v2-${{ runner.os }}-${{ runner.arch }}-
           gt-therapy-cache-v1-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Build CSS assets (optional Tailwind/DaisyUI)

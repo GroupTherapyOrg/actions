@@ -31,7 +31,7 @@ inputs:
     required: false
     default: ""
   node-version:
-    description: "Node.js version to install (empty skips Node unless playwright is requested)"
+    description: "Node.js version to install (empty skips Node unless playwright is requested, which defaults to '24' LTS)"
     required: false
     default: ""
   playwright:
@@ -42,6 +42,10 @@ inputs:
     description: "Playwright npm version to install when playwright input is non-empty"
     required: false
     default: "1.65.2"
+  playwright-deps:
+    description: "Install Linux Playwright system dependencies on cache hit ('auto' checks shared libs and skips apt-get if satisfied, 'true' always installs, 'false' skips)"
+    required: false
+    default: "auto"
 
 outputs:
   julia-version:
@@ -64,7 +68,16 @@ runs:
 
     - id: paths
       shell: bash
+      env:
+        GT_PROJECT: ${{ inputs.project }}
       run: |
+        proj="${GT_PROJECT:-.}"
+        proj="${proj//\\//}"
+        while [[ ${#proj} -gt 1 && "$proj" == */ ]]; do
+          proj="${proj%/}"
+        done
+        [[ -z "$proj" ]] && proj="."
+        echo "project=${proj}" >> "$GITHUB_OUTPUT"
         if [[ "${{ runner.os }}" == "Windows" ]]; then
           echo "depot=$USERPROFILE/.julia" >> "$GITHUB_OUTPUT"
           echo "pw_cache=$LOCALAPPDATA/ms-playwright" >> "$GITHUB_OUTPUT"
@@ -95,7 +108,7 @@ runs:
           ${{ steps.paths.outputs.depot }}/packages
           ${{ steps.paths.outputs.depot }}/registries
           ${{ steps.paths.outputs.depot }}/scratchspaces
-        key: gt-depot-v1-${{ runner.os }}-${{ runner.arch }}-jl${{ steps.julia.outputs.julia-version }}-${{ hashFiles(format('{0}/Project.toml', inputs.project), format('{0}/Manifest.toml', inputs.project)) }}-${{ inputs.cache-key-extra }}
+        key: gt-depot-v1-${{ runner.os }}-${{ runner.arch }}-jl${{ steps.julia.outputs.julia-version }}-${{ hashFiles(format('{0}/Project.toml', steps.paths.outputs.project), format('{0}/Manifest.toml', steps.paths.outputs.project), format('{0}/Manifest-v*.toml', steps.paths.outputs.project)) }}-${{ inputs.cache-key-extra }}
         restore-keys: |
           gt-depot-v1-${{ runner.os }}-${{ runner.arch }}-jl${{ steps.julia.outputs.julia-version }}-
 
@@ -108,13 +121,13 @@ runs:
         GT_REQUIRE_PACKAGES: ${{ inputs.require-packages }}
         GT_DEPOT_CACHE_HIT: ${{ steps.depot-cache.outputs.cache-hit }}
       run: |
-        julia --startup-file=no "${{ github.action_path }}/../scripts/instantiate_env.jl" "${{ inputs.project }}"
+        julia --startup-file=no "${{ github.action_path }}/../scripts/instantiate_env.jl" "${{ steps.paths.outputs.project }}"
 
     - name: Setup Node.js
       if: ${{ inputs.node-version != '' || inputs.playwright != '' }}
       uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
-        node-version: ${{ inputs.node-version != '' && inputs.node-version || '26' }}
+        node-version: ${{ inputs.node-version != '' && inputs.node-version || '24' }}
 
     - id: pw-cache
       if: ${{ inputs.playwright != '' }}
@@ -126,12 +139,14 @@ runs:
     - name: Install Playwright browsers (cached)
       if: ${{ inputs.playwright != '' }}
       shell: bash
+      env:
+        GT_PW_DEPS: ${{ inputs.playwright-deps }}
       run: |
         if [[ ! -d node_modules/playwright ]]; then
           npm install --no-save "playwright@${{ inputs.playwright-version }}"
         fi
         if [[ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]]; then
-          if [[ "${{ runner.os }}" == "Linux" ]]; then
+          if [[ "${{ runner.os }}" == "Linux" && "$GT_PW_DEPS" != "false" ]]; then
             npx playwright install --with-deps ${{ inputs.playwright }}
           else
             npx playwright install ${{ inputs.playwright }}
@@ -139,6 +154,47 @@ runs:
         else
           echo "[grouptherapy/setup] Playwright browsers restored from cache (${{ inputs.playwright }})"
           if [[ "${{ runner.os }}" == "Linux" ]]; then
-            npx playwright install-deps ${{ inputs.playwright }}
+            if [[ "$GT_PW_DEPS" == "false" ]]; then
+              echo "[grouptherapy/setup] Skipping playwright install-deps (playwright-deps=false)"
+            elif [[ "$GT_PW_DEPS" == "true" ]]; then
+              npx playwright install-deps ${{ inputs.playwright }}
+            else
+              set +e
+              node -e '
+                let reg;
+                try {
+                  const cb = require("playwright-core/lib/coreBundle");
+                  reg = cb.registry && (cb.registry.registry || cb.registry);
+                } catch (e) {
+                  if (e && e.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED" && e.code !== "MODULE_NOT_FOUND") {
+                    process.exit(2);
+                  }
+                  try {
+                    ({ registry: reg } = require("playwright-core/lib/server/registry/index"));
+                  } catch (_) {
+                    process.exit(2);
+                  }
+                }
+                if (!reg || typeof reg.resolveBrowsers !== "function") process.exit(2);
+                const exes = reg.resolveBrowsers(process.argv.slice(1), {});
+                Promise.all(exes.map((e) => (
+                  typeof e._validateHostRequirements === "function"
+                    ? e._validateHostRequirements("javascript")
+                    : Promise.resolve()
+                )))
+                  .then(() => process.exit(0))
+                  .catch(() => process.exit(1));
+              ' ${{ inputs.playwright }}
+              deps_rc=$?
+              set -e
+              if [[ "$deps_rc" -eq 0 ]]; then
+                echo "[grouptherapy/setup] Playwright system dependencies satisfied; skipping install-deps"
+              elif [[ "$deps_rc" -eq 2 ]] && npx playwright install-deps --dry-run ${{ inputs.playwright }} >/dev/null 2>&1; then
+                echo "[grouptherapy/setup] Playwright system dependencies satisfied (dry-run); skipping install-deps"
+              else
+                echo "[grouptherapy/setup] Missing Playwright system dependencies; running install-deps"
+                npx playwright install-deps ${{ inputs.playwright }}
+              fi
+            fi
           fi
         fi
